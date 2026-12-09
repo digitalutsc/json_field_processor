@@ -3,6 +3,13 @@
 namespace Drupal\json_field_processor\Entity;
 
 use Drupal\Core\Config\Entity\ConfigEntityBase;
+use Drupal\Core\Entity\Attribute\ConfigEntityType;
+use Drupal\Core\StringTranslation\TranslatableMarkup;
+use Drupal\json_field_processor\Controller\JSONFieldProcessorConfigListBuilder;
+use Drupal\json_field_processor\Form\JSONFieldProcessorConfigAddForm;
+use Drupal\json_field_processor\Form\JSONFieldProcessorConfigDeleteForm;
+use Drupal\json_field_processor\Form\JSONFieldProcessorConfigEditForm;
+use Drupal\json_field_processor\JSONFieldProcessorConfigAccessController;
 use Drupal\search_api\Entity\Index;
 
 /**
@@ -10,6 +17,9 @@ use Drupal\search_api\Entity\Index;
  *
  * This configuration entity stores information about JSON field
  * processor configurations.
+ *
+ * The attribute is read by Drupal 11; the annotation is kept for Drupal 10,
+ * which doesn't discover entity types from attributes.
  *
  * @ConfigEntityType(
  *   id = "json_field_processor_config",
@@ -29,8 +39,8 @@ use Drupal\search_api\Entity\Index;
  *     "label" = "label"
  *   },
  *   links = {
- *     "edit-form" = "/admin/config/json_field_processor/manage/{json_field_processor_config}",
- *     "delete-form" = "/admin/config/json_field_processor/manage/{json_field_processor_config}/delete"
+ *     "edit-form" = "/admin/json-field-processor/json_field_processor_config/{json_field_processor_config}/edit",
+ *     "delete-form" = "/admin/json-field-processor/json_field_processor_config/{json_field_processor_config}/delete"
  *   },
  *   config_export = {
  *     "id",
@@ -41,6 +51,35 @@ use Drupal\search_api\Entity\Index;
  *   }
  * )
  */
+#[ConfigEntityType(
+  id: 'json_field_processor_config',
+  label: new TranslatableMarkup('JSON Field Processor Configuration'),
+  entity_keys: [
+    'id' => 'id',
+    'label' => 'label',
+  ],
+  handlers: [
+    'access' => JSONFieldProcessorConfigAccessController::class,
+    'list_builder' => JSONFieldProcessorConfigListBuilder::class,
+    'form' => [
+      'add' => JSONFieldProcessorConfigAddForm::class,
+      'edit' => JSONFieldProcessorConfigEditForm::class,
+      'delete' => JSONFieldProcessorConfigDeleteForm::class,
+    ],
+  ],
+  links: [
+    'edit-form' => '/admin/json-field-processor/json_field_processor_config/{json_field_processor_config}/edit',
+    'delete-form' => '/admin/json-field-processor/json_field_processor_config/{json_field_processor_config}/delete',
+  ],
+  admin_permission: 'administer json field processor',
+  config_export: [
+    'id',
+    'uuid',
+    'label',
+    'field_name',
+    'json_path',
+  ],
+)]
 class JSONFieldProcessorConfig extends ConfigEntityBase {
 
   /**

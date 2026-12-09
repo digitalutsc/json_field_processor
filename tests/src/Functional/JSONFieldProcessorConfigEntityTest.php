@@ -3,17 +3,21 @@
 namespace Drupal\Tests\json_field_processor\Functional;
 
 use Drupal\Core\Url;
+use Drupal\field\Entity\FieldConfig;
+use Drupal\field\Entity\FieldStorageConfig;
+use Drupal\json_field_processor\Entity\JSONFieldProcessorConfig;
 use Drupal\node\Entity\NodeType;
 use Drupal\Tests\BrowserTestBase;
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
- * Test the Config Entity Example module.
+ * Tests the pages that manage JSON Field Processor configurations.
  *
- * @group config_entity_example
- * @group examples
- *
- * @ingroup config_entity_example
+ * @group json_field_processor
  */
+#[Group('json_field_processor')]
+#[RunTestsInSeparateProcesses]
 class JSONFieldProcessorConfigEntityTest extends BrowserTestBase {
 
   /**
@@ -22,180 +26,161 @@ class JSONFieldProcessorConfigEntityTest extends BrowserTestBase {
   protected $defaultTheme = 'stark';
 
   /**
-   * Modules to enable.
-   *
-   * @var array
+   * {@inheritdoc}
    */
-  protected static $modules = ['json_field_processor', 'node'];
+  protected static $modules = ['block', 'json_field_processor', 'node'];
 
   /**
-   * The installation profile to use with this test.
-   *
-   * We need the 'minimal' profile in order to make sure the Tool block is
-   * available.
-   *
-   * @var string
+   * The list page.
    */
-  protected $profile = 'minimal';
+  const LIST_PATH = '/admin/json-field-processor/json_field_processor_config';
 
   /**
    * {@inheritdoc}
    */
   protected function setUp(): void {
     parent::setUp();
+    // The "Add" link on the list page is a local action.
+    $this->drupalPlaceBlock('local_actions_block');
 
-    // Ensure at least one node bundle exists so label validation can inspect
-    // node field definitions.
-    if (!NodeType::load('islandora_object')) {
-      NodeType::create([
-        'type' => 'islandora_object',
-        'name' => 'Repository Item',
-      ])->save();
-    }
+    // A node type with a JSON field, the kind of field a configuration reads.
+    NodeType::create(['type' => 'islandora_object', 'name' => 'Repository Item'])->save();
+    FieldStorageConfig::create([
+      'field_name' => 'field_json_data',
+      'entity_type' => 'node',
+      'type' => 'json',
+    ])->save();
+    FieldConfig::create([
+      'field_name' => 'field_json_data',
+      'entity_type' => 'node',
+      'bundle' => 'islandora_object',
+      'label' => 'JSON data',
+    ])->save();
   }
 
   /**
-   * Various functional tests of the Config Entity Example module.
-   *
-   * 1) Verify that the default json_field_processor_config entity was created
-   * when the module was installed.
-   *
-   * 2) Verify that permissions are applied to the various defined paths.
-   *
-   * 3) Verify that we can manage entities through the user interface.
-   *
-   * 4) Verify that the entity we add can be re-edited.
-   *
-   * 5) Verify that the label is shown in the list.
+   * Creates, lists, edits and deletes configurations through the pages.
    */
-  public function testConfigEntityExample() {
+  public function testManageConfigurations(): void {
     $assert = $this->assertSession();
+    $forbidden_paths = [self::LIST_PATH, self::LIST_PATH . '/add'];
 
-    // 2) Verify that permissions are applied to the various defined paths.
-    // Define some paths. Since the default json_field_processor_config entity
-    // is defined, we can use it in our management paths.
-    $forbidden_paths = [
-      '/admin/json-field-processor/json_field_processor_config',
-      '/admin/json-field-processor/json_field_processor_config/add',
-    ];
-    // Check each of the paths to make sure we don't have access. At this point
-    // we haven't logged in any users, so the client is anonymous.
+    // Anonymous users and users without permission are denied.
+    foreach ($forbidden_paths as $path) {
+      $this->drupalGet($path);
+      $assert->statusCodeEquals(403);
+    }
+    $this->drupalLogin($this->drupalCreateUser());
     foreach ($forbidden_paths as $path) {
       $this->drupalGet($path);
       $assert->statusCodeEquals(403);
     }
 
-    // Create a user with no permissions.
-    $without_perms_user = $this->drupalCreateUser();
-    $this->drupalLogin($without_perms_user);
-    // Should be the same result for forbidden paths, since the user needs
-    // special permissions for these paths.
-    foreach ($forbidden_paths as $path) {
-      $this->drupalGet($path);
-      // Again 404?
-      $assert->statusCodeEquals(403);
-    }
-
-    // Create a user who can administer json_field_processor_configs.
-    $admin_user = $this->drupalCreateUser(['administer json field processor']);
-    $this->drupalLogin($admin_user);
-    // Forbidden paths are no longer forbidden.
+    // Administrators may open them.
+    $this->drupalLogin($this->drupalCreateUser(['administer json field processor']));
     foreach ($forbidden_paths as $path) {
       $this->drupalGet($path);
       $assert->statusCodeEquals(200);
     }
 
-    // Now that we have the admin user logged in, check the menu links.
-    // $this->drupalGet('/admin/config');
-    // $assert->linkByHrefExists('/admin/json-field-processor/json_field_processor_config');.
-    // 3) Verify that we can manage entities through the user interface.
-    // We still have the admin user logged in, so we'll create, update, and
-    // delete an entity.
-    // Go to the list page.
-    $this->drupalGet('/admin/json-field-processor/json_field_processor_config');
+    // Create a configuration from the list page.
+    $this->drupalGet(self::LIST_PATH);
     $this->clickLink('Add JSON Field Processor Configuration');
-    $json_field_processor_config_machine_name = 'json_field_processor_config_01';
-    $form_values = [
+    $this->submitForm([
       'field_name' => 'Test Field Name',
-      'id' => $json_field_processor_config_machine_name,
+      'id' => 'json_field_processor_config_01',
       'json_path' => 'data.test',
-      'label' => 'title',
-    ];
+      'label' => 'field_json_data',
+    ], 'Create JSON Field Processor Configuration');
+    $assert->addressEquals(self::LIST_PATH);
+    $assert->pageTextContains('Test Field Name');
+    $assert->pageTextContains('data.test');
+    $assert->pageTextContains('field_json_data');
 
-    // Submit the form with the required values.
-    $this->submitForm($form_values, 'Create JSON Field Processor Configuration');
-    // 4) Verify that our json_field_processor_config appears when we edit it.
-    // Step 4: Verify that the config entity appears when we edit it.
-    $this->drupalGet('/admin/json-field-processor/json_field_processor_config/' . $json_field_processor_config_machine_name . '/edit');
-    // Ensure label is pre-filled correctly.
-    $assert->fieldValueEquals('label', 'title');
-    // Verify field_name value.
+    // The edit form shows the saved values.
+    $this->drupalGet(self::LIST_PATH . '/json_field_processor_config_01/edit');
+    $assert->fieldValueEquals('label', 'field_json_data');
     $assert->fieldValueEquals('field_name', 'Test Field Name');
-    // Verify JSON path value.
     $assert->fieldValueEquals('json_path', 'data.test');
-    // Check that the edit button exists.
     $assert->buttonExists('Update Configuration');
 
-    // Step 5: Verify that the label and machine name appear in the list.
-    $this->drupalGet('/admin/json-field-processor/json_field_processor_config');
-    // Ensure label is shown.
-    $assert->pageTextContains('title');
-    // Ensure json path is shown.
-    $assert->pageTextContains('data.test');
-    // Ensure field name is shown.
-    $assert->pageTextContains('Test Field Name');
-
-    // Add another configuration.
-    $this->clickLink('Add JSON Field Processor Configuration');
-    $robby_machine_name = 'robby_json_field_processor_config';
-    $form_values = [
+    // A second configuration, then the links on the list page.
+    $this->drupalGet(self::LIST_PATH . '/add');
+    $this->submitForm([
       'field_name' => 'Robby Field Name',
-      'id' => $robby_machine_name,
-      'json_path' => 'data.robby',
-      'label' => 'uid',
-    ];
-    $this->submitForm($form_values, 'Create JSON Field Processor Configuration');
-    $this->drupalGet('/admin/json-field-processor/json_field_processor_config');
-    $assert->pageTextContains('Robby Field Name');
-    $assert->pageTextContains('data.robby');
-    $assert->pageTextContains('uid');
-
-    // Step 6: Verify links on the listing page.
+      'id' => 'robby',
+      'json_path' => 'data.robby[0]."@attributes".format',
+      'label' => 'field_json_data',
+    ], 'Create JSON Field Processor Configuration');
     $this->drupalGet(Url::fromRoute('entity.json_field_processor_config.list'));
-    $assert->linkByHrefExists('/admin/json-field-processor/json_field_processor_config/add');
-    $assert->linkByHrefExists('/admin/json-field-processor/json_field_processor_config/' . $robby_machine_name);
-    $assert->linkByHrefExists('/admin/json-field-processor/json_field_processor_config/' . $robby_machine_name . '/delete');
+    $assert->pageTextContains('Robby Field Name');
+    $assert->linkByHrefExists(self::LIST_PATH . '/add');
+    $assert->linkByHrefExists(self::LIST_PATH . '/robby/edit');
+    $assert->linkByHrefExists(self::LIST_PATH . '/robby/delete');
 
-    // Verify links on the Add JSON Field Processor Configuration page.
-    $this->drupalGet('/admin/json-field-processor/json_field_processor_config/add');
-    // Verify links on the Edit JSON Field Processor Configuration page.
-    $this->drupalGet('/admin/json-field-processor/json_field_processor_config/' . $robby_machine_name . '/edit');
-    $assert->linkByHrefExists('/admin/json-field-processor/json_field_processor_config/' . $robby_machine_name . '/delete');
+    // The delete page: Cancel goes back to the list; deleting removes it.
+    $this->drupalGet(self::LIST_PATH . '/robby/delete');
+    // The page names the configuration, not the JSON field it reads.
+    $assert->pageTextContains('Are you sure you want to delete configuration Robby Field Name?');
+    $cancel = $this->xpath('//a[@id="edit-cancel" and contains(@href, :path)]', [':path' => self::LIST_PATH]);
+    $this->assertCount(1, $cancel);
+    $this->submitForm([], 'Delete Configuration');
+    $assert->pageTextContains('Configuration Robby Field Name was deleted.');
+    $this->assertNull(JSONFieldProcessorConfig::load('robby'));
+    $this->assertNotNull(JSONFieldProcessorConfig::load('json_field_processor_config_01'));
+  }
 
-    // Step 7: Verify deletion workflow.
-    $this->drupalGet('/admin/json-field-processor/json_field_processor_config/' . $robby_machine_name . '/delete');
-    // Verify the delete button exists.
-    $assert->buttonExists('Delete');
+  /**
+   * The form refuses a JSON path or a field that can't work.
+   */
+  public function testValidation(): void {
+    $assert = $this->assertSession();
+    $this->drupalLogin($this->drupalCreateUser(['administer json field processor']));
+    $cases = [
+      'malformed JSON path' => [
+        ['json_path' => 'identification.identity[', 'label' => 'field_json_data'],
+        'The JSON path is not a valid JMESPath expression',
+      ],
+      'field that does not exist' => [
+        ['json_path' => 'a.b', 'label' => 'field_does_not_exist'],
+        'does not exist on the node or media entities',
+      ],
+      'field that is not a JSON field' => [
+        ['json_path' => 'a.b', 'label' => 'title'],
+        'is not a JSON field',
+      ],
+    ];
+    foreach ($cases as $case => [$values, $message]) {
+      $this->drupalGet(self::LIST_PATH . '/add');
+      $this->submitForm($values + ['field_name' => 'Bad', 'id' => 'bad'], 'Create JSON Field Processor Configuration');
+      $assert->pageTextContains($message);
+      $this->assertNull(JSONFieldProcessorConfig::load('bad'), $case);
+    }
+  }
 
-    // Step 8: Verify that the cancel button on the delete page
-    // redirects to the list page.
-    $cancel_button = $this->xpath(
-          '//a[@id="edit-cancel" and contains(@href, :path)]',
-          [':path' => '/admin/json-field-processor/json_field_processor_config']
-      );
-    $this->assertEquals(count($cancel_button), 1, 'Found cancel button linking to list page.');
-
-    // Step 9: Reserved keyword test.
-    // $this->drupalGet(Url::fromRoute('entity.json_field_processor_config.add_form'));
-    // $this->submitForm([
-    // 'field_name' => 'Custom Field Name',
-    // 'id' => 'custom',
-    // 'json_path' => 'data.custom',
-    // 'label' => 'Custom',
-    // ], 'Create JSON Field Processor Configuration');
-    // $assert->pageTextContains(
-    // 'Additionally, it cannot be the reserved word "custom".'
-    // );.
+  /**
+   * The edit and delete permissions open the matching pages only.
+   */
+  public function testOperationPermissions(): void {
+    JSONFieldProcessorConfig::create([
+      'id' => 'existing',
+      'label' => 'field_json_data',
+      'field_name' => 'Existing',
+      'json_path' => 'a.b',
+    ])->save();
+    $edit = self::LIST_PATH . '/existing/edit';
+    $delete = self::LIST_PATH . '/existing/delete';
+    $expected = [
+      'edit json field processor configurations' => [$edit => 200, $delete => 403],
+      'delete json field processor configurations' => [$edit => 403, $delete => 200],
+    ];
+    foreach ($expected as $permission => $paths) {
+      $this->drupalLogin($this->drupalCreateUser([$permission]));
+      foreach ($paths as $path => $status) {
+        $this->drupalGet($path);
+        $this->assertSession()->statusCodeEquals($status);
+      }
+    }
   }
 
 }

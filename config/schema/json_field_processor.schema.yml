@@ -1,30 +1,18 @@
-# Schema for configuration entities in the JSON Field Processor module.
+# Schema for the configuration entities of the JSON Field Processor module.
 
-json_field_processor.submission.*:
+json_field_processor.json_field_processor_config.*:
   type: config_entity
-  label: 'JSON Field Processor Submission'
+  label: 'JSON Field Processor configuration'
   mapping:
     id:
-      type: string
-      label: 'Submission ID'
-    uuid:
-      type: string
-      label: 'UUID'
+      type: machine_name
+      label: 'ID'
     label:
       type: label
-      label: 'Label'
-    node_field:
-      type: string
-      label: 'Node Field'
+      label: 'JSON field machine name'
     field_name:
-      type: string
-      label: 'Field Name'
+      type: label
+      label: 'Field name'
     json_path:
       type: string
-      label: 'JSON Path'
-    submitted:
-      type: timestamp
-      label: 'Submission Timestamp'
-    langcode:
-      type: string
-      label: 'Default Language'
+      label: 'JSON path (JMESPath expression)'

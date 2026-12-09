@@ -8,6 +8,8 @@ use Drupal\Core\Form\FormStateInterface;
 use Drupal\Core\Link;
 use Drupal\Core\Entity\EntityTypeBundleInfoInterface;
 use Drupal\Core\Entity\EntityFieldManagerInterface;
+use JmesPath\Parser;
+use JmesPath\SyntaxErrorException;
 use Symfony\Component\DependencyInjection\ContainerInterface;
 
 /**
@@ -22,6 +24,11 @@ use Symfony\Component\DependencyInjection\ContainerInterface;
  * @ingroup json_field_processor
  */
 class JSONFieldProcessorConfigFormBase extends EntityForm {
+
+  /**
+   * Field types of the JSON Field module that hold JSON text.
+   */
+  const JSON_FIELD_TYPES = ['json', 'json_native', 'json_native_binary'];
 
   /**
    * An entity query factory for the json_field_processor_config entity type.
@@ -106,6 +113,7 @@ class JSONFieldProcessorConfigFormBase extends EntityForm {
     // variables. If this is a new entity, it will be a new object with the
     // class of our entity. Drupal knows which class to call from the
     // annotation on our JSONFieldProcessorConfig class.
+    /** @var \Drupal\Core\Config\Entity\ConfigEntityInterface $json_field_processor_config */
     $json_field_processor_config = $this->entity;
 
     // Build the form.
@@ -113,7 +121,7 @@ class JSONFieldProcessorConfigFormBase extends EntityForm {
       '#type' => 'textfield',
       '#title' => $this->t('Field Name'),
       '#maxlength' => 255,
-      '#default_value' => $json_field_processor_config->field_name,
+      '#default_value' => $json_field_processor_config->get('field_name'),
       '#required' => TRUE,
     ];
     // Ensure the machine name depends on the field name.
@@ -136,7 +144,7 @@ class JSONFieldProcessorConfigFormBase extends EntityForm {
       '#type' => 'textfield',
       '#title' => $this->t('JSON Path'),
       '#maxlength' => 255,
-      '#default_value' => $json_field_processor_config->json_path,
+      '#default_value' => $json_field_processor_config->get('json_path'),
       '#required' => TRUE,
     ];
     $form['label'] = [
@@ -208,29 +216,42 @@ class JSONFieldProcessorConfigFormBase extends EntityForm {
    */
   public function validateForm(array &$form, FormStateInterface $form_state) {
     parent::validateForm($form, $form_state);
-    // Get entered machine name for json field.
-    $entered_name = $form_state->getValue('label');
 
-    // Load field definitions for both 'node' and 'media' entity types.
-    $node_bundles = $this->bundleInfo->getBundleInfo('node');
-    $media_bundles = $this->bundleInfo->getBundleInfo('media');
-
-    $node_fields = [];
-    foreach (array_keys($node_bundles) as $bundle) {
-      $node_fields += $this->fieldManager->getFieldDefinitions('node', $bundle);
+    // The JSON path must be a valid JMESPath expression: one that isn't would
+    // throw while items are indexed.
+    $json_path = (string) $form_state->getValue('json_path');
+    if ($json_path !== '') {
+      try {
+        (new Parser())->parse($json_path);
+      }
+      catch (SyntaxErrorException $e) {
+        $form_state->setErrorByName('json_path', $this->t('The JSON path is not a valid JMESPath expression: @message', [
+          '@message' => $e->getMessage(),
+        ]));
+      }
     }
 
-    $media_fields = [];
-    foreach (array_keys($media_bundles) as $bundle) {
-      $media_fields += $this->fieldManager->getFieldDefinitions('media', $bundle);
+    // The JSON field must be a JSON field (from the JSON Field module) on a
+    // node or media type.
+    $entered_name = (string) $form_state->getValue('label');
+    $found = FALSE;
+    foreach (['node', 'media'] as $entity_type_id) {
+      foreach (array_keys($this->bundleInfo->getBundleInfo($entity_type_id)) as $bundle) {
+        $definition = $this->fieldManager->getFieldDefinitions($entity_type_id, $bundle)[$entered_name] ?? NULL;
+        if ($definition) {
+          $found = TRUE;
+          if (in_array($definition->getType(), self::JSON_FIELD_TYPES, TRUE)) {
+            return;
+          }
+        }
+      }
     }
-
-    // Check if the field with the given machine name exists.
-    if (!isset($node_fields[$entered_name]) && !isset($media_fields[$entered_name])) {
-      // Set an error if the field does not exist.
+    if ($found) {
+      $form_state->setErrorByName('label', $this->t('The field "%name" is not a JSON field.', ['%name' => $entered_name]));
+    }
+    else {
       $form_state->setErrorByName('label', $this->t('The field with machine name "%name" does not exist on the node or media entities.', ['%name' => $entered_name]));
     }
-    // Add code here to validate your config entity's form elements.
   }
 
   /**
@@ -247,6 +268,7 @@ class JSONFieldProcessorConfigFormBase extends EntityForm {
    */
   public function save(array $form, FormStateInterface $form_state) {
     // EntityForm provides us with the entity we're working on.
+    /** @var \Drupal\Core\Config\Entity\ConfigEntityInterface $json_field_processor_config */
     $json_field_processor_config = $this->getEntity();
 
     // Drupal already populated the form values in the entity object. Each
@@ -261,21 +283,19 @@ class JSONFieldProcessorConfigFormBase extends EntityForm {
     // Create an edit link.
     $edit_link = Link::fromTextAndUrl($this->t('Edit'), $url)->toString();
 
+    // Name the configuration by its field name: the label holds the JSON
+    // field's machine name, which all configurations of one field share.
+    $args = [
+      '%label' => $json_field_processor_config->get('field_name') ?: $json_field_processor_config->id(),
+      'link' => $edit_link,
+    ];
     if ($status == SAVED_UPDATED) {
-      // If we edited an existing entity...
-      $this->messenger()->addMessage($this->t('JSON Field Processor Configuration %label has been updated.', ['%label' => $json_field_processor_config->label()]));
-      $this->logger('contact')->notice('JSON Field Processor Configuration %label has been updated.', [
-        '%label' => $json_field_processor_config->label(),
-        'link' => $edit_link,
-      ]);
+      $this->messenger()->addMessage($this->t('JSON Field Processor Configuration %label has been updated.', ['%label' => $args['%label']]));
+      $this->logger('json_field_processor')->notice('JSON Field Processor Configuration %label has been updated.', $args);
     }
     else {
-      // If we created a new entity...
-      $this->messenger()->addMessage($this->t('JSON Field Processor Configuration %label has been added.', ['%label' => $json_field_processor_config->label()]));
-      $this->logger('contact')->notice('JSON Field Processor Configuration %label has been added.', [
-        '%label' => $json_field_processor_config->label(),
-        'link' => $edit_link,
-      ]);
+      $this->messenger()->addMessage($this->t('JSON Field Processor Configuration %label has been added.', ['%label' => $args['%label']]));
+      $this->logger('json_field_processor')->notice('JSON Field Processor Configuration %label has been added.', $args);
     }
 
     // Redirect the user back to the listing route after the save operation.

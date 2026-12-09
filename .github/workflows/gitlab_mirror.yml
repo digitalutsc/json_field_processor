@@ -1,19 +1,21 @@
-name: Mirror and run GitLab CI
+name: Mirror to drupal.org
 
-on: [push]
+# Pushes release branches and tags to the drupal.org project, through the
+# shared workflow. It fails when drupal.org doesn't end up at the pushed
+# commit, unlike SvanBoxel/gitlab-mirror-and-ci-action, which showed a green
+# check while nothing reached drupal.org (its 1.0.x stayed at 1bead97).
+on:
+  push:
+    branches: [ '[0-9]+.x', '[0-9]+.[0-9]+.x' ]
+    tags: [ '*' ]
+
+permissions:
+  contents: read
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v1
-    - name: Mirror + trigger CI
-      uses: SvanBoxel/gitlab-mirror-and-ci-action@master
-      with:
-        args: "https://git.drupalcode.org/project/json_field_processor"
-      env:
-        GITLAB_HOSTNAME: "git.drupal.org"
-        GITLAB_USERNAME: "project_167498_bot_3dc82e1051db905d5a1d856db59ce157"
-        GITLAB_PASSWORD: ${{ secrets.GITLAB_PASSWORD }}
-        GITLAB_PROJECT_ID: "167498"
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  mirror:
+    uses: digitalutsc/reusable_workflows/.github/workflows/gitlab-mirror.yml@main
+    with:
+      drupal_project: json_field_processor
+      gitlab_username: project_167498_bot_3dc82e1051db905d5a1d856db59ce157
+    secrets: inherit

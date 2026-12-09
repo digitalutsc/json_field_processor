@@ -25,7 +25,7 @@ class JSONFieldProcessorConfigAccessController extends EntityAccessControlHandle
   public function checkAccess(EntityInterface $entity, $operation, AccountInterface $account) {
     // If the user has the overarching permission, allow all operations.
     if ($account->hasPermission('administer json field processor')) {
-      return AccessResult::allowed();
+      return AccessResult::allowed()->cachePerPermissions();
     }
 
     // Otherwise, check operation-specific permissions.
@@ -35,7 +35,7 @@ class JSONFieldProcessorConfigAccessController extends EntityAccessControlHandle
         // (or customize this further if needed).
         return AccessResult::allowedIfHasPermission($account, 'view json field processor configurations');
 
-      case 'edit':
+      case 'update':
         return AccessResult::allowedIfHasPermission($account, 'edit json field processor configurations');
 
       case 'delete':
@@ -50,13 +50,8 @@ class JSONFieldProcessorConfigAccessController extends EntityAccessControlHandle
    * {@inheritdoc}
    */
   protected function checkCreateAccess(AccountInterface $account, array $context, $entity_bundle = NULL) {
-    // If the user has the overarching permission, allow create access.
-    if ($account->hasPermission('administer json field processor')) {
-      return AccessResult::allowed();
-    }
-
-    // Otherwise, forbid creation unless additional permissions are defined.
-    return AccessResult::allowedIfHasPermission($account, 'create json_field_processor_config');
+    // Creating needs the overarching permission; there is no separate one.
+    return AccessResult::allowedIfHasPermission($account, 'administer json field processor');
   }
 
 }

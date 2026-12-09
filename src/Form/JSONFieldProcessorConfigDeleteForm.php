@@ -30,7 +30,7 @@ class JSONFieldProcessorConfigDeleteForm extends EntityConfirmFormBase {
   public function getQuestion() {
     return $this->t(
           'Are you sure you want to delete configuration %label? This will remove the corresponding field from your index.', [
-            '%label' => $this->entity->label(),
+            '%label' => $this->configurationName(),
           ]
       );
   }
@@ -81,13 +81,28 @@ class JSONFieldProcessorConfigDeleteForm extends EntityConfirmFormBase {
     $this->messenger()->addMessage(
           $this->t(
               'Configuration %label was deleted.', [
-                '%label' => $this->entity->label(),
+                '%label' => $this->configurationName(),
               ]
           )
       );
 
     // Redirect the user to the list controller when complete.
     $form_state->setRedirectUrl($this->getCancelUrl());
+  }
+
+  /**
+   * Returns the name shown for the configuration: its field name.
+   *
+   * The label holds the JSON field's machine name, which all configurations
+   * of one JSON field share, so it doesn't tell them apart.
+   *
+   * @return string
+   *   The field name, or the ID when it has none.
+   */
+  protected function configurationName(): string {
+    /** @var \Drupal\Core\Config\Entity\ConfigEntityInterface $entity */
+    $entity = $this->entity;
+    return (string) ($entity->get('field_name') ?: $entity->id());
   }
 
 }
