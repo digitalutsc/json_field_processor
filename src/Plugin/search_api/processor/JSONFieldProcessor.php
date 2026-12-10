@@ -2,15 +2,22 @@
 
 namespace Drupal\json_field_processor\Plugin\search_api\processor;
 
+use Drupal\Core\Entity\EntityTypeManagerInterface;
+use Drupal\Core\Entity\FieldableEntityInterface;
 use Drupal\search_api\Datasource\DatasourceInterface;
 use Drupal\search_api\Item\ItemInterface;
 use Drupal\search_api\Processor\ProcessorPluginBase;
 use Drupal\search_api\Processor\ProcessorProperty;
 use JmesPath\Env as JmesPath;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\ContainerInterface;
 
 /**
- * Adds the item's view count to the indexed data.
+ * Indexes values read with a JMESPath expression from a JSON field.
+ *
+ * Each JSON Field Processor configuration entity adds one property,
+ * "json_field_processor_<id>", whose values come from evaluating the
+ * configuration's JSON path against the JSON field it names.
  *
  * @SearchApiProcessor(
  *   id = "json_field_processor",
@@ -25,65 +32,94 @@ use Symfony\Component\DependencyInjection\ContainerInterface;
 class JSONFieldProcessor extends ProcessorPluginBase {
 
   /**
-   * The HTTP client to fetch the feed data with.
-   *
-   * @var \GuzzleHttp\ClientInterface
+   * Prefix of the property names this processor defines.
    */
-  protected $httpClient;
+  const PROPERTY_PREFIX = 'json_field_processor_';
 
   /**
-   * Theme settings config.
-   *
-   * @var \Drupal\Core\Config\ConfigFactoryInterface
+   * Datasources whose items are processed.
    */
-  protected $configFactory;
-  /**
-   * {@inheritdoc}
-   */
+  const DATASOURCES = ['entity:node', 'entity:media'];
 
   /**
-   * Class property to store the results in a key-value array.
+   * The entity type manager.
    *
-   * @var array<string, string>
+   * @var \Drupal\Core\Entity\EntityTypeManagerInterface
    */
-  protected $jsonFieldConfigurations = [];
+  protected $entityTypeManager;
 
   /**
-   * An associative array mapping names to labels.
+   * The logger.
    *
-   * @var array<string, string>
+   * @var \Psr\Log\LoggerInterface
    */
-  protected $jsonFieldName = [];
+  protected $logger;
 
   /**
-   * Load the relationship types from the database.
+   * Configurations whose JSON path failed, so each is logged only once.
    *
-   * Populates $jsonFieldConfigurations with field_name => json_path pairs.
+   * @var array<string, bool>
    */
-  protected function loadJsonFieldConfigurations() {
-    // Fetch the results from the database.
-    $json_field_processor_config = \Drupal::entityTypeManager()->getStorage('json_field_processor_config')->loadMultiple();
-    foreach ($json_field_processor_config as $submission) {
-      $label = $submission->label();
-      $field_name = $submission->id();
-      $json_path = $submission->json_path;
-      // Process each submission as needed.
-      $this->jsonFieldConfigurations[$field_name] = $json_path;
-      $this->jsonFieldName[$field_name] = $label;
-    }
-  }
+  protected $reported = [];
 
   /**
    * {@inheritdoc}
    */
   public static function create(ContainerInterface $container, array $configuration, $plugin_id, $plugin_definition) {
-    /**
-* @var static $processor
-*/
+    /** @var static $processor */
     $processor = parent::create($container, $configuration, $plugin_id, $plugin_definition);
-    $processor->httpClient = $container->get('http_client');
-    $processor->configFactory = $container->get('config.factory');
+    $processor->setEntityTypeManager($container->get('entity_type.manager'));
+    $processor->setLogger($container->get('logger.factory')->get('json_field_processor'));
     return $processor;
+  }
+
+  /**
+   * Sets the entity type manager.
+   *
+   * @param \Drupal\Core\Entity\EntityTypeManagerInterface $entity_type_manager
+   *   The entity type manager.
+   *
+   * @return $this
+   */
+  public function setEntityTypeManager(EntityTypeManagerInterface $entity_type_manager) {
+    $this->entityTypeManager = $entity_type_manager;
+    return $this;
+  }
+
+  /**
+   * Sets the logger.
+   *
+   * @param \Psr\Log\LoggerInterface $logger
+   *   The logger.
+   *
+   * @return $this
+   */
+  public function setLogger(LoggerInterface $logger) {
+    $this->logger = $logger;
+    return $this;
+  }
+
+  /**
+   * Returns the JSON Field Processor configurations.
+   *
+   * They are read on every call (the entity storage caches them), so the
+   * processor never depends on getPropertyDefinitions() having run first.
+   *
+   * @return array<string, array{json_field: string, json_path: string}>
+   *   Keyed by configuration ID: the JSON field's machine name (stored as
+   *   the configuration's label) and the JSON path.
+   */
+  protected function getJsonFieldConfigurations(): array {
+    $configurations = [];
+    $storage = $this->entityTypeManager->getStorage('json_field_processor_config');
+    /** @var \Drupal\Core\Config\Entity\ConfigEntityInterface $config */
+    foreach ($storage->loadMultiple() as $id => $config) {
+      $configurations[$id] = [
+        'json_field' => (string) $config->label(),
+        'json_path' => (string) $config->get('json_path'),
+      ];
+    }
+    return $configurations;
   }
 
   /**
@@ -91,18 +127,17 @@ class JSONFieldProcessor extends ProcessorPluginBase {
    */
   public function getPropertyDefinitions(?DatasourceInterface $datasource = NULL) {
     $properties = [];
-    $this->loadJsonFieldConfigurations();
 
     if (!$datasource) {
-      foreach ($this->jsonFieldConfigurations as $field_name => $json_path) {
+      foreach ($this->getJsonFieldConfigurations() as $id => $configuration) {
         $definition = [
-          'label' => $this->t('Field: @label', ['@label' => $json_path]),
+          'label' => $this->t('Field: @label', ['@label' => $configuration['json_path']]),
           'description' => $this->t('Json Data of Islandora Site to be indexed to Solr'),
           'type' => 'string',
           'processor_id' => $this->getPluginId(),
           'is_list' => TRUE,
         ];
-        $properties['json_field_processor_' . $field_name] = new ProcessorProperty($definition);
+        $properties[self::PROPERTY_PREFIX . $id] = new ProcessorProperty($definition);
       }
     }
 
@@ -113,97 +148,126 @@ class JSONFieldProcessor extends ProcessorPluginBase {
    * {@inheritdoc}
    */
   public function addFieldValues(ItemInterface $item) {
-    $datasourceId = $item->getDatasourceId();
-    $entity = $item->getOriginalObject()->getValue();
-
-    // Process JSON fields for supported entity types.
-    if (in_array($datasourceId, ['entity:node', 'entity:media'])) {
-      foreach ($this->jsonFieldConfigurations as $field_name => $json_path) {
-        $this->processJsonField($entity, $item, $field_name, $json_path);
-      }
+    if (!in_array($item->getDatasourceId(), self::DATASOURCES, TRUE)) {
+      return;
     }
-  }
+    $entity = $item->getOriginalObject()->getValue();
+    if (!$entity instanceof FieldableEntityInterface) {
+      return;
+    }
 
-  /**
-   * Process JSON field for the given entity and field configuration.
-   *
-   * @param \Drupal\Core\Entity\EntityInterface $entity
-   *   The entity being processed.
-   * @param \Drupal\search_api\Item\ItemInterface $item
-   *   The search API item.
-   * @param string $field_name
-   *   The machine name of the field configuration.
-   * @param string $json_path
-   *   The JSON path to process.
-   */
-  private function processJsonField($entity, ItemInterface $item, $field_name, $json_path) {
-    $json_field = $this->jsonFieldName[$field_name];
-
-    if ($entity->hasField($json_field)) {
-      $json_data = $entity->get($json_field)->value;
-      if ($json_data === NULL) {
-        return;
+    foreach ($this->getJsonFieldConfigurations() as $id => $configuration) {
+      $fields = $this->getFieldsHelper()
+        ->filterForPropertyPath($item->getFields(), NULL, self::PROPERTY_PREFIX . $id);
+      if (!$fields || !$entity->hasField($configuration['json_field'])) {
+        continue;
       }
-      else {
-        $data = json_decode($json_data, TRUE);
+      try {
+        $values = $this->extractValues($entity->get($configuration['json_field'])->value, $configuration['json_path']);
       }
-      $result = JmesPath::search($json_path, $data);
-
-      if ($result === NULL) {
-        return;
+      catch (\Exception $e) {
+        // A JSON path that can't be evaluated must not stop the indexing of
+        // the item (or of the whole batch): skip this field and say why once.
+        if (empty($this->reported[$id])) {
+          $this->reported[$id] = TRUE;
+          $this->logger->warning('JSON Field Processor configuration %id: the JSON path %path could not be evaluated, so its field is left empty: @message', [
+            '%id' => $id,
+            '%path' => $configuration['json_path'],
+            '@message' => $e->getMessage(),
+          ]);
+        }
+        continue;
       }
-
-      if (is_array($result)) {
-        $result = $this->flattenJson($result);
-      }
-
-      if ($result !== NULL) {
-        $fields = $this->getFieldsHelper()->filterForPropertyPath($item->getFields(), NULL, 'json_field_processor_' . $field_name);
-        foreach ($fields as $field) {
-          $field->addValue($result);
+      foreach ($fields as $field) {
+        foreach ($values as $value) {
+          $field->addValue($value);
         }
       }
     }
   }
 
   /**
-   * Flattens a JSON structure into a "key:value, key:value" string.
+   * Evaluates a JSON path against a JSON string.
    *
-   * @param mixed $data
-   *   The JSON data to flatten.
-   * @param string $parentKey
-   *   The parent key for nested elements (used recursively).
+   * @param string|null $json
+   *   The JSON text of the field.
+   * @param string $json_path
+   *   The JMESPath expression.
+   *
+   * @return string[]
+   *   The values to index. A scalar gives one value. A list of scalars gives
+   *   one value per element. Anything else (an object, or a list holding
+   *   objects or lists) is flattened into one "key: value, ..." string.
+   *
+   * @throws \Exception
+   *   When the JSON path can't be parsed or evaluated.
+   */
+  protected function extractValues(?string $json, string $json_path): array {
+    if ($json === NULL || $json === '') {
+      return [];
+    }
+    $data = json_decode($json, TRUE);
+    if ($data === NULL && json_last_error() !== JSON_ERROR_NONE) {
+      return [];
+    }
+
+    $result = JmesPath::search($json_path, $data);
+    if ($result === NULL) {
+      return [];
+    }
+    if (!is_array($result)) {
+      return [$this->scalarToString($result)];
+    }
+    if (array_is_list($result) && !array_filter($result, 'is_array')) {
+      return array_values(array_map(
+        [$this, 'scalarToString'],
+        array_filter($result, fn ($value) => $value !== NULL),
+      ));
+    }
+    return $result ? [$this->flattenJson($result)] : [];
+  }
+
+  /**
+   * Converts a scalar JSON value to the string that is indexed.
+   *
+   * @param mixed $value
+   *   A string, number or boolean.
    *
    * @return string
-   *   The flattened key:value pairs.
+   *   The value as a string; booleans become "true" or "false".
    */
-  private function flattenJson($data, $parentKey = '') {
+  protected function scalarToString($value): string {
+    if (is_bool($value)) {
+      return $value ? 'true' : 'false';
+    }
+    return (string) $value;
+  }
+
+  /**
+   * Flattens a JSON structure into a "key: value, key: value" string.
+   *
+   * @param array $data
+   *   The decoded JSON data to flatten.
+   *
+   * @return string
+   *   The flattened key: value pairs.
+   */
+  protected function flattenJson(array $data): string {
     $result = [];
-
     foreach ($data as $key => $value) {
-      // Build the full key for nested elements.
-      $fullKey = $parentKey ? $parentKey . '.' . $key : $key;
-
       if (is_array($value)) {
-        // Recursively process arrays and convert to string.
-        $result[] = $fullKey . ': [' . $this->flattenJson($value, '') . ']';
+        $result[] = $key . ': [' . $this->flattenJson($value) . ']';
       }
-      elseif (is_object($value)) {
-        // Recursively process nested objects.
-        $result[] = $this->flattenJson($value, $fullKey);
+      elseif (is_string($value)) {
+        $result[] = $key . ': "' . addslashes($value) . '"';
+      }
+      elseif ($value === NULL) {
+        $result[] = $key . ': null';
       }
       else {
-        // Handle scalar values (strings, numbers, etc.) & avoid extra escaping.
-        if (is_string($value)) {
-          // Ensure no extra escaping by directly adding the value.
-          $result[] = $fullKey . ': "' . addslashes($value) . '"';
-        }
-        else {
-          $result[] = $fullKey . ': ' . $value;
-        }
+        $result[] = $key . ': ' . $this->scalarToString($value);
       }
     }
-
     return implode(', ', $result);
   }
 

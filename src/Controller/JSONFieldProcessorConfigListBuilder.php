@@ -52,6 +52,7 @@ class JSONFieldProcessorConfigListBuilder extends ConfigEntityListBuilder {
    *   A render array of the table row for displaying the entity.
    */
   public function buildRow(EntityInterface $entity) {
+    /** @var \Drupal\Core\Config\Entity\ConfigEntityInterface $entity */
     $row['label'] = $entity->label();
     $row['field_name'] = $entity->get('field_name');
     $row['json_path'] = $entity->get('json_path');
